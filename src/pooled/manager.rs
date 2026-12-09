@@ -58,8 +58,8 @@ impl Queryable for PooledConnection {
         self.inner.is_healthy()
     }
 
-    fn mark_unhealthy(&self) {
-        self.inner.mark_unhealthy()
+    fn health_flag(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.inner.health_flag()
     }
 
     async fn server_reset_query(&self, tx: &Transaction<'_>) -> crate::Result<()> {

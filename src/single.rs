@@ -229,8 +229,8 @@ impl Queryable for Quaint {
         self.inner.is_healthy()
     }
 
-    fn mark_unhealthy(&self) {
-        self.inner.mark_unhealthy()
+    fn health_flag(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.inner.health_flag()
     }
 
     fn begin_statement(&self) -> &'static str {

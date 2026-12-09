@@ -60,9 +60,13 @@ pub trait Queryable: Send + Sync {
     /// Returns false, if connection is considered to not be in a working state.
     fn is_healthy(&self) -> bool;
 
-    /// Marks the connection as not in a working state, so a pool closes it on check-in
-    /// instead of handing it out again.
-    fn mark_unhealthy(&self) {}
+    /// The flag behind [`Queryable::is_healthy`], for connectors that keep one. Storing
+    /// `false` makes a pool close the connection on check-in instead of handing it out again.
+    /// Shared so a [`Transaction`] can flip it without touching a connection that may already
+    /// be dropped.
+    fn health_flag(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        None
+    }
 
     /// Execute a `SELECT` query.
     async fn select(&self, q: Select<'_>) -> crate::Result<ResultSet> {

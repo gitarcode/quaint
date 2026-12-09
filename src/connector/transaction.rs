@@ -8,7 +8,10 @@ use metrics::{decrement_gauge, increment_gauge};
 use std::{
     fmt,
     str::FromStr,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 extern crate metrics as metrics;
@@ -28,11 +31,15 @@ pub(crate) struct TransactionOptions {
 /// The pool then closes that connection, and the server rolls the transaction back, instead
 /// of handing it to the next caller still inside an open or aborted transaction.
 ///
+/// `Drop` only touches the shared health flag, never `inner`. Prisma's `OpenTx` drops the
+/// connection before the transaction that borrows it, so `inner` can dangle by then.
+///
 /// Currently does not support nesting, so starting a new transaction using the
 /// transaction object will panic.
 pub struct Transaction<'a> {
     pub(crate) inner: &'a dyn Queryable,
     finished: AtomicBool,
+    health: Option<Arc<AtomicBool>>,
 }
 
 impl<'a> Transaction<'a> {
@@ -46,6 +53,7 @@ impl<'a> Transaction<'a> {
         let this = Self {
             inner,
             finished: AtomicBool::new(false),
+            health: inner.health_flag(),
         };
 
         if tx_opts.isolation_first {
@@ -89,8 +97,11 @@ impl<'a> Transaction<'a> {
 
 impl<'a> Drop for Transaction<'a> {
     fn drop(&mut self) {
-        if !*self.finished.get_mut() {
-            self.inner.mark_unhealthy();
+        if *self.finished.get_mut() {
+            return;
+        }
+        if let Some(health) = &self.health {
+            health.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -133,8 +144,8 @@ impl<'a> Queryable for Transaction<'a> {
         self.inner.is_healthy()
     }
 
-    fn mark_unhealthy(&self) {
-        self.inner.mark_unhealthy()
+    fn health_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.inner.health_flag()
     }
 
     async fn set_tx_isolation_level(&self, isolation_level: IsolationLevel) -> crate::Result<()> {

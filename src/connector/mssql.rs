@@ -434,10 +434,6 @@ impl Queryable for Mssql {
         self.is_healthy.load(Ordering::SeqCst)
     }
 
-    fn mark_unhealthy(&self) {
-        self.is_healthy.store(false, Ordering::SeqCst);
-    }
-
     async fn set_tx_isolation_level(&self, isolation_level: IsolationLevel) -> crate::Result<()> {
         self.raw_cmd(&format!("SET TRANSACTION ISOLATION LEVEL {}", isolation_level))
             .await?;
