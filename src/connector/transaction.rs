@@ -5,7 +5,11 @@ use crate::{
 };
 use async_trait::async_trait;
 use metrics::{decrement_gauge, increment_gauge};
-use std::{fmt, str::FromStr};
+use std::{
+    fmt,
+    str::FromStr,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 extern crate metrics as metrics;
 
@@ -17,13 +21,18 @@ pub(crate) struct TransactionOptions {
     pub(crate) isolation_first: bool,
 }
 
-/// A representation of an SQL database transaction. If not commited, a
-/// transaction will be rolled back by default when dropped.
+/// A representation of an SQL database transaction.
+///
+/// A transaction dropped before a successful `commit` or `rollback`, including one whose
+/// start failed after `BEGIN` or whose future was cancelled, marks its connection unhealthy.
+/// The pool then closes that connection, and the server rolls the transaction back, instead
+/// of handing it to the next caller still inside an open or aborted transaction.
 ///
 /// Currently does not support nesting, so starting a new transaction using the
 /// transaction object will panic.
 pub struct Transaction<'a> {
     pub(crate) inner: &'a dyn Queryable,
+    finished: AtomicBool,
 }
 
 impl<'a> Transaction<'a> {
@@ -32,7 +41,12 @@ impl<'a> Transaction<'a> {
         begin_stmt: &str,
         tx_opts: TransactionOptions,
     ) -> crate::Result<Transaction<'a>> {
-        let this = Self { inner };
+        // Built before any statement runs, so an early return or a cancelled start drops it
+        // unfinished and poisons the connection.
+        let this = Self {
+            inner,
+            finished: AtomicBool::new(false),
+        };
 
         if tx_opts.isolation_first {
             if let Some(isolation) = tx_opts.isolation_level {
@@ -58,6 +72,7 @@ impl<'a> Transaction<'a> {
     pub async fn commit(&self) -> crate::Result<()> {
         decrement_gauge!("prisma_client_queries_active", 1.0);
         self.inner.raw_cmd("COMMIT").await?;
+        self.finished.store(true, Ordering::SeqCst);
 
         Ok(())
     }
@@ -66,8 +81,17 @@ impl<'a> Transaction<'a> {
     pub async fn rollback(&self) -> crate::Result<()> {
         decrement_gauge!("prisma_client_queries_active", 1.0);
         self.inner.raw_cmd("ROLLBACK").await?;
+        self.finished.store(true, Ordering::SeqCst);
 
         Ok(())
+    }
+}
+
+impl<'a> Drop for Transaction<'a> {
+    fn drop(&mut self) {
+        if !*self.finished.get_mut() {
+            self.inner.mark_unhealthy();
+        }
     }
 }
 
@@ -107,6 +131,10 @@ impl<'a> Queryable for Transaction<'a> {
 
     fn is_healthy(&self) -> bool {
         self.inner.is_healthy()
+    }
+
+    fn mark_unhealthy(&self) {
+        self.inner.mark_unhealthy()
     }
 
     async fn set_tx_isolation_level(&self, isolation_level: IsolationLevel) -> crate::Result<()> {

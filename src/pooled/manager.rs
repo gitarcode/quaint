@@ -58,6 +58,10 @@ impl Queryable for PooledConnection {
         self.inner.is_healthy()
     }
 
+    fn mark_unhealthy(&self) {
+        self.inner.mark_unhealthy()
+    }
+
     async fn server_reset_query(&self, tx: &Transaction<'_>) -> crate::Result<()> {
         self.inner.server_reset_query(tx).await
     }
@@ -189,6 +193,95 @@ mod tests {
         let pool = Quaint::builder(&conn_string).unwrap().build();
 
         assert_eq!(10, pool.capacity().await as usize);
+    }
+
+    #[cfg(feature = "postgresql")]
+    fn psql_single_connection_pool() -> Quaint {
+        let conn_string = format!(
+            "{}?connection_limit=1",
+            std::env::var("TEST_PSQL").expect("TEST_PSQL connection string not set.")
+        );
+
+        Quaint::builder(&conn_string).unwrap().build()
+    }
+
+    #[cfg(feature = "postgresql")]
+    async fn backend_pid(conn: &dyn crate::connector::Queryable) -> i64 {
+        let row = conn
+            .query_raw("SELECT pg_backend_pid()::int8", &[])
+            .await
+            .unwrap()
+            .into_single()
+            .unwrap();
+
+        row[0].as_integer().unwrap()
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "postgresql")]
+    async fn psql_dropped_transaction_never_returns_to_the_pool() {
+        use crate::connector::{IsolationLevel, Queryable, TransactionCapable};
+
+        let pool = psql_single_connection_pool();
+
+        let conn = pool.check_out().await.unwrap();
+        let leaked_pid = backend_pid(&conn).await;
+        let tx = conn.start_transaction(None).await.unwrap();
+        tx.query_raw("SELECT 1", &[]).await.unwrap();
+        // A request future cancelled mid-transaction drops it without COMMIT or ROLLBACK.
+        drop(tx);
+        drop(conn);
+
+        let conn = pool.check_out().await.unwrap();
+        assert_ne!(leaked_pid, backend_pid(&conn).await);
+        // On the leaked connection this failed with
+        // "SET TRANSACTION ISOLATION LEVEL must be called before any query".
+        let tx = conn
+            .start_transaction(Some(IsolationLevel::RepeatableRead))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "postgresql")]
+    async fn psql_failed_transaction_start_never_returns_to_the_pool() {
+        use crate::connector::{IsolationLevel, Queryable, TransactionCapable};
+
+        let pool = psql_single_connection_pool();
+
+        let conn = pool.check_out().await.unwrap();
+        let broken_pid = backend_pid(&conn).await;
+        // Postgres only warns on the nested BEGIN, then rejects the SET and aborts the outer
+        // transaction, so the start fails after a BEGIN that nothing rolls back.
+        conn.raw_cmd("BEGIN").await.unwrap();
+        conn.raw_cmd("SELECT 1").await.unwrap();
+        assert!(conn
+            .start_transaction(Some(IsolationLevel::RepeatableRead))
+            .await
+            .is_err());
+        drop(conn);
+
+        let conn = pool.check_out().await.unwrap();
+        assert_ne!(broken_pid, backend_pid(&conn).await);
+        conn.raw_cmd("SELECT 1").await.unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "postgresql")]
+    async fn psql_finished_transactions_keep_the_connection() {
+        use crate::connector::TransactionCapable;
+
+        let pool = psql_single_connection_pool();
+
+        let conn = pool.check_out().await.unwrap();
+        let pid = backend_pid(&conn).await;
+        conn.start_transaction(None).await.unwrap().commit().await.unwrap();
+        conn.start_transaction(None).await.unwrap().rollback().await.unwrap();
+        drop(conn);
+
+        let conn = pool.check_out().await.unwrap();
+        assert_eq!(pid, backend_pid(&conn).await);
     }
 
     #[tokio::test]

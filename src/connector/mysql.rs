@@ -537,6 +537,10 @@ impl Queryable for Mysql {
         self.is_healthy.load(Ordering::SeqCst)
     }
 
+    fn mark_unhealthy(&self) {
+        self.is_healthy.store(false, Ordering::SeqCst);
+    }
+
     async fn set_tx_isolation_level(&self, isolation_level: IsolationLevel) -> crate::Result<()> {
         if matches!(isolation_level, IsolationLevel::Snapshot) {
             return Err(Error::builder(ErrorKind::invalid_isolation_level(&isolation_level)).build());

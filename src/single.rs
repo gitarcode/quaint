@@ -229,6 +229,10 @@ impl Queryable for Quaint {
         self.inner.is_healthy()
     }
 
+    fn mark_unhealthy(&self) {
+        self.inner.mark_unhealthy()
+    }
+
     fn begin_statement(&self) -> &'static str {
         self.inner.begin_statement()
     }
