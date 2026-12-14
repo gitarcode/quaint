@@ -16,7 +16,10 @@ use std::{
     borrow::{Borrow, Cow},
     fmt::{Debug, Display},
     future::Future,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 use tokio_postgres::{
@@ -59,7 +62,7 @@ pub struct PostgreSql {
     pg_bouncer: bool,
     socket_timeout: Option<Duration>,
     statement_cache: Mutex<LruCache<String, Statement>>,
-    is_healthy: AtomicBool,
+    is_healthy: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -473,7 +476,7 @@ impl PostgreSql {
             socket_timeout: url.query_params.socket_timeout,
             pg_bouncer: url.query_params.pg_bouncer,
             statement_cache: Mutex::new(url.cache()),
-            is_healthy: AtomicBool::new(true),
+            is_healthy: Arc::new(AtomicBool::new(true)),
         })
     }
 
@@ -708,6 +711,10 @@ impl Queryable for PostgreSql {
 
     fn is_healthy(&self) -> bool {
         self.is_healthy.load(Ordering::SeqCst)
+    }
+
+    fn health_flag(&self) -> Option<Arc<AtomicBool>> {
+        Some(Arc::clone(&self.is_healthy))
     }
 
     async fn server_reset_query(&self, tx: &Transaction<'_>) -> crate::Result<()> {
